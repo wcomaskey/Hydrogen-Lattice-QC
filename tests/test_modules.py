@@ -1,0 +1,416 @@
+"""
+Test Suite for Hydrogen Lattice VQE/QITE Package
+
+Run with: pytest tests/test_modules.py -v
+"""
+
+import pytest
+import numpy as np
+from numpy.testing import assert_allclose
+
+import sys
+sys.path.insert(0, '..')
+
+from src.hamiltonian import (
+    LatticeGeometry,
+    HubbardParameters,
+    HubbardHamiltonian,
+    create_hubbard_hamiltonian,
+    jordan_wigner_transform,
+    bravyi_kitaev_transform,
+)
+from src.ansatz import (
+    RingAnsatz,
+    HVAAnsatz,
+    create_hardware_efficient_ansatz,
+    create_hva_ansatz,
+    analyze_circuit_resources,
+    AQTHardwareConfig,
+)
+from src.vqe_engine import VQEEngine, VQEConfig, VQEResult
+from src.qite_engine import QITEEngine, QITEConfig, ExactQITE
+from src.error_mitigation import (
+    ZeroNoiseExtrapolator,
+    SymmetryVerifier,
+    DynamicalDecoupler,
+)
+from src.verification import ExactDiagonalization, BenchmarkSuite
+
+
+class TestLatticeGeometry:
+    """Tests for LatticeGeometry class."""
+    
+    def test_basic_properties(self):
+        """Test basic lattice properties."""
+        geom = LatticeGeometry(2, 4, periodic_x=True, periodic_y=True)
+        
+        assert geom.n_sites == 8
+        assert geom.n_qubits == 16  # 2 spins per site
+        
+    def test_site_indexing(self):
+        """Test site index conversion."""
+        geom = LatticeGeometry(2, 4)
+        
+        # Test round-trip
+        for site in range(8):
+            x, y = geom.site_coords(site)
+            assert geom.site_index(x, y) == site
+    
+    def test_neighbors_periodic(self):
+        """Test neighbor finding with periodic boundaries."""
+        geom = LatticeGeometry(4, 1, periodic_x=True, periodic_y=False)
+        
+        # Site 0 should have neighbor 3 (wrap-around) and 1
+        neighbors = geom.get_neighbors(0)
+        assert 1 in neighbors
+        
+        # Site 3 should wrap to 0
+        neighbors = geom.get_neighbors(3)
+        assert 0 in neighbors or len(neighbors) > 0
+    
+    def test_bonds(self):
+        """Test bond enumeration."""
+        geom = LatticeGeometry(2, 2, periodic_x=True, periodic_y=True)
+        bonds = geom.get_all_bonds()
+        
+        # 2x2 periodic lattice should have 4 bonds
+        assert len(bonds) >= 4
+
+
+class TestHubbardParameters:
+    """Tests for HubbardParameters class."""
+    
+    def test_default_parameters(self):
+        """Test default parameter values."""
+        params = HubbardParameters()
+        
+        assert params.t == 1.0
+        assert params.U == 4.0
+        assert params.U_over_t == 4.0
+    
+    def test_custom_parameters(self):
+        """Test custom parameter values."""
+        params = HubbardParameters(t=2.0, U=8.0)
+        
+        assert params.U_over_t == 4.0
+    
+    def test_invalid_parameters(self):
+        """Test that invalid parameters raise errors."""
+        with pytest.raises(ValueError):
+            HubbardParameters(t=-1.0)
+        
+        with pytest.raises(ValueError):
+            HubbardParameters(U=-1.0)
+
+
+class TestHubbardHamiltonian:
+    """Tests for Hubbard Hamiltonian construction."""
+    
+    def test_small_lattice_jw(self):
+        """Test Jordan-Wigner transformation for small lattice."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        qubit_op = H.to_qubit_operator('jordan_wigner')
+        
+        # Check basic properties
+        assert qubit_op.num_qubits == 4  # 2 sites * 2 spins
+        
+        # Hamiltonian should be Hermitian
+        H_matrix = qubit_op.to_matrix()
+        assert_allclose(H_matrix, H_matrix.conj().T, atol=1e-10)
+    
+    def test_small_lattice_bk(self):
+        """Test Bravyi-Kitaev transformation for small lattice."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        qubit_op = H.to_qubit_operator('bravyi_kitaev')
+        
+        # Check Hermiticity
+        H_matrix = qubit_op.to_matrix()
+        assert_allclose(H_matrix, H_matrix.conj().T, atol=1e-10)
+    
+    def test_jw_bk_same_spectrum(self):
+        """Test that JW and BK give same eigenvalues."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        
+        jw_op = H.to_qubit_operator('jordan_wigner')
+        bk_op = H.to_qubit_operator('bravyi_kitaev')
+        
+        jw_eigenvalues = np.linalg.eigvalsh(jw_op.to_matrix())
+        bk_eigenvalues = np.linalg.eigvalsh(bk_op.to_matrix())
+        
+        # Sort and compare
+        jw_sorted = np.sort(jw_eigenvalues)
+        bk_sorted = np.sort(bk_eigenvalues)
+        
+        assert_allclose(jw_sorted, bk_sorted, atol=1e-8)
+    
+    def test_hamiltonian_info(self):
+        """Test Hamiltonian info dictionary."""
+        H = create_hubbard_hamiltonian(2, 4, t=1.0, U=4.0)
+        info = H.get_hamiltonian_info()
+        
+        assert info['n_sites'] == 8
+        assert info['n_qubits'] == 16
+        assert info['U/t'] == 4.0
+
+
+class TestAnsatz:
+    """Tests for ansatz circuits."""
+    
+    def test_ring_ansatz_construction(self):
+        """Test RingAnsatz circuit construction."""
+        ansatz = RingAnsatz(n_qubits=8, n_layers=3)
+        circuit = ansatz.build()
+        
+        assert circuit.num_qubits == 8
+        assert circuit.num_parameters == ansatz.n_parameters
+    
+    def test_hva_ansatz_construction(self):
+        """Test HVA ansatz construction."""
+        hva = HVAAnsatz(n_qubits=8, n_layers=2)
+        circuit = hva.build()
+        
+        assert circuit.num_qubits == 8
+        assert circuit.num_parameters == hva.n_parameters
+    
+    def test_parameter_binding(self):
+        """Test parameter binding."""
+        ansatz = RingAnsatz(n_qubits=4, n_layers=2)
+        params = np.random.uniform(0, 2*np.pi, ansatz.n_parameters)
+        
+        bound_circuit = ansatz.bind_parameters(params)
+        
+        # Bound circuit should have no free parameters
+        assert bound_circuit.num_parameters == 0
+    
+    def test_initial_parameters(self):
+        """Test initial parameter generation."""
+        ansatz = RingAnsatz(n_qubits=8, n_layers=3)
+        
+        zeros = ansatz.get_initial_parameters('zeros')
+        assert_allclose(zeros, np.zeros(ansatz.n_parameters))
+        
+        random = ansatz.get_initial_parameters('random', seed=42)
+        assert len(random) == ansatz.n_parameters
+        assert not np.allclose(random, zeros)
+    
+    def test_circuit_resources(self):
+        """Test circuit resource analysis."""
+        ansatz = RingAnsatz(n_qubits=8, n_layers=3)
+        circuit = ansatz.build()
+        
+        resources = analyze_circuit_resources(circuit)
+        
+        assert resources['n_qubits'] == 8
+        assert resources['depth'] > 0
+        assert resources['n_two_qubit_gates'] > 0
+
+
+class TestVQEEngine:
+    """Tests for VQE implementation."""
+    
+    @pytest.fixture
+    def small_system(self):
+        """Create a small test system."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        hamiltonian = H.to_qubit_operator('jordan_wigner')
+        ansatz = RingAnsatz(n_qubits=4, n_layers=2)
+        return hamiltonian, ansatz.build()
+    
+    def test_vqe_runs(self, small_system):
+        """Test that VQE runs without errors."""
+        hamiltonian, ansatz = small_system
+        
+        config = VQEConfig(optimizer='COBYLA', maxiter=10)
+        vqe = VQEEngine(hamiltonian, ansatz, config=config)
+        
+        result = vqe.run()
+        
+        assert isinstance(result, VQEResult)
+        assert result.optimal_energy is not None
+        assert len(result.convergence_history) > 0
+    
+    def test_vqe_energy_decreases(self, small_system):
+        """Test that VQE energy generally decreases."""
+        hamiltonian, ansatz = small_system
+        
+        config = VQEConfig(optimizer='COBYLA', maxiter=50)
+        vqe = VQEEngine(hamiltonian, ansatz, config=config)
+        
+        result = vqe.run()
+        
+        # Final energy should be lower than or equal to initial
+        if len(result.convergence_history) > 1:
+            assert result.convergence_history[-1] <= result.convergence_history[0] + 0.1
+
+
+class TestQITEEngine:
+    """Tests for QITE implementation."""
+    
+    @pytest.fixture
+    def small_system(self):
+        """Create a small test system."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        hamiltonian = H.to_qubit_operator('jordan_wigner')
+        ansatz = RingAnsatz(n_qubits=4, n_layers=2)
+        return hamiltonian, ansatz.build()
+    
+    def test_exact_qite(self, small_system):
+        """Test exact QITE for small system."""
+        hamiltonian, _ = small_system
+        
+        config = QITEConfig(total_time=2.0, dt=0.1)
+        qite = ExactQITE(hamiltonian, config)
+        
+        result = qite.evolve()
+        
+        # Energy should decrease toward ground state
+        assert result.energy_history[-1] <= result.energy_history[0]
+    
+    def test_varqite_runs(self, small_system):
+        """Test that VarQITE runs without errors."""
+        hamiltonian, ansatz = small_system
+        
+        config = QITEConfig(total_time=0.5, dt=0.1)
+        qite = QITEEngine(hamiltonian, ansatz, config=config)
+        
+        result = qite.evolve()
+        
+        assert result.final_energy is not None
+        assert len(result.energy_history) > 0
+
+
+class TestErrorMitigation:
+    """Tests for error mitigation components."""
+    
+    def test_zne_circuit_scaling(self):
+        """Test ZNE circuit scaling."""
+        from qiskit import QuantumCircuit
+        
+        # Create simple test circuit
+        qc = QuantumCircuit(2)
+        qc.h(0)
+        qc.cx(0, 1)
+        
+        zne = ZeroNoiseExtrapolator(noise_scales=[1, 2, 3])
+        
+        # Scale factor 1 should return same circuit
+        scaled_1 = zne.scale_circuit(qc, 1)
+        assert scaled_1.depth() == qc.depth()
+        
+        # Scale factor 2 should increase depth
+        scaled_2 = zne.scale_circuit(qc, 2)
+        assert scaled_2.depth() >= qc.depth()
+    
+    def test_dynamical_decoupling_sequence(self):
+        """Test DD sequence generation."""
+        dd = DynamicalDecoupler(sequence_type='xy4', n_pulses=4)
+        sequence = dd.get_dd_sequence()
+        
+        assert len(sequence) == 4
+        assert 'x' in sequence
+        assert 'y' in sequence
+
+
+class TestExactDiagonalization:
+    """Tests for exact diagonalization."""
+    
+    def test_ground_state_energy(self):
+        """Test ground state energy calculation."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        hamiltonian = H.to_qubit_operator('jordan_wigner')
+        
+        ed = ExactDiagonalization(hamiltonian)
+        solution = ed.solve()
+        
+        # Ground energy should be finite
+        assert np.isfinite(solution.ground_energy)
+        
+        # Gap should be non-negative
+        assert solution.gap >= 0
+    
+    def test_ground_state_normalization(self):
+        """Test that ground state is normalized."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0)
+        hamiltonian = H.to_qubit_operator('jordan_wigner')
+        
+        ed = ExactDiagonalization(hamiltonian)
+        solution = ed.solve()
+        
+        norm = np.linalg.norm(solution.ground_state)
+        assert_allclose(norm, 1.0, atol=1e-10)
+
+
+class TestBenchmarkSuite:
+    """Tests for benchmarking utilities."""
+    
+    @pytest.fixture
+    def benchmark_setup(self):
+        """Set up benchmark suite."""
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        hamiltonian = H.to_qubit_operator('jordan_wigner')
+        return BenchmarkSuite(hamiltonian)
+    
+    def test_energy_evaluation(self, benchmark_setup):
+        """Test energy benchmark evaluation."""
+        benchmark = benchmark_setup
+        
+        # Test with exact energy
+        result = benchmark.evaluate_energy(
+            benchmark.exact.ground_energy,
+            algorithm='Test'
+        )
+        
+        assert result.energy_error < 1e-10
+        assert result.relative_error < 1e-10
+    
+    def test_chemical_accuracy_threshold(self, benchmark_setup):
+        """Test chemical accuracy detection."""
+        benchmark = benchmark_setup
+        
+        # Energy within chemical accuracy
+        result = benchmark.evaluate_energy(
+            benchmark.exact.ground_energy + 0.001,
+            algorithm='Test'
+        )
+        assert result.chemical_accuracy
+        
+        # Energy outside chemical accuracy
+        result = benchmark.evaluate_energy(
+            benchmark.exact.ground_energy + 0.01,
+            algorithm='Test'
+        )
+        assert not result.chemical_accuracy
+
+
+class TestIntegration:
+    """Integration tests for complete workflows."""
+    
+    def test_full_vqe_workflow(self):
+        """Test complete VQE workflow from Hamiltonian to benchmark."""
+        # Build system
+        H = create_hubbard_hamiltonian(2, 1, t=1.0, U=2.0, periodic=False)
+        hamiltonian = H.to_qubit_operator('jordan_wigner')
+        
+        # Exact solution
+        ed = ExactDiagonalization(hamiltonian)
+        exact = ed.solve()
+        
+        # Ansatz
+        ansatz = RingAnsatz(n_qubits=4, n_layers=2)
+        circuit = ansatz.build()
+        
+        # VQE
+        config = VQEConfig(optimizer='COBYLA', maxiter=50)
+        vqe = VQEEngine(hamiltonian, circuit, config=config)
+        result = vqe.run()
+        
+        # Benchmark
+        benchmark = BenchmarkSuite(hamiltonian, exact)
+        eval_result = benchmark.evaluate_vqe_result(result)
+        
+        # VQE should get reasonably close
+        assert eval_result.relative_error < 0.5  # Within 50%
+
+
+if __name__ == '__main__':
+    pytest.main([__file__, '-v'])

@@ -1,0 +1,33 @@
+# Core quantum computing
+# Compatible with Qiskit SDK 2.0+ (current: 2.2.3)
+qiskit>=2.0.0,<3.0.0
+qiskit-aer>=0.15.0  # V2 primitives support (EstimatorV2, SamplerV2)
+
+# Optional: qiskit-algorithms for VQE/QITE from the algorithms package
+# Note: This package provides VQE, VarQITE classes as wrappers
+# Our implementation uses primitives directly, so this is optional
+qiskit-algorithms>=0.3.0  # Uses BaseEstimatorV2
+
+# Scientific computing
+numpy>=1.24.0
+scipy>=1.10.0
+
+# Visualization
+matplotlib>=3.7.0
+seaborn>=0.12.0
+
+# Jupyter notebooks
+jupyter>=1.0.0
+jupyterlab>=4.0.0
+ipywidgets>=8.0.0
+
+# Development
+pytest>=7.0.0
+pytest-cov>=4.0.0
+black>=23.0.0
+isort>=5.12.0
+mypy>=1.0.0
+
+# Documentation
+sphinx>=6.0.0
+sphinx-rtd-theme>=1.2.0

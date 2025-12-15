@@ -1,0 +1,90 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hydrogen-lattice-vqe"
+version = "0.1.0"
+description = "Quantum simulation of 2D hydrogen lattices using VQE and QITE on AQT ring topology hardware"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "William P. Comaskey", email = "coMDsk@unlv.nevada.edu"}
+]
+keywords = [
+    "quantum computing",
+    "VQE",
+    "QITE",
+    "Hubbard model",
+    "quantum simulation",
+    "error mitigation",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "qiskit>=2.0.0,<3.0.0",
+    "qiskit-algorithms>=0.3.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "matplotlib>=3.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+    "black>=23.0.0",
+    "isort>=5.12.0",
+    "mypy>=1.0.0",
+]
+aer = [
+    "qiskit-aer>=0.15.0",
+]
+notebooks = [
+    "jupyter>=1.0.0",
+    "jupyterlab>=4.0.0",
+    "ipywidgets>=8.0.0",
+]
+all = [
+    "hydrogen-lattice-vqe[dev,aer,notebooks]",
+]
+
+[project.urls]
+Homepage = "https://github.com/wcomaskey/hydrogen-lattice-vqe"
+Documentation = "https://github.com/wcomaskey/hydrogen-lattice-vqe#readme"
+Repository = "https://github.com/wcomaskey/hydrogen-lattice-vqe.git"
+Issues = "https://github.com/wcomaskey/hydrogen-lattice-vqe/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-v --cov=src --cov-report=term-missing"
+
+[tool.black]
+line-length = 88
+target-version = ['py310', 'py311', 'py312']
+include = '\.pyi?$'
+
+[tool.isort]
+profile = "black"
+line_length = 88
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
