@@ -3,7 +3,12 @@ Hydrogen Lattice VQE/QITE Quantum Simulation Package
 
 A comprehensive quantum simulation framework for studying 2D hydrogen lattices
 using Variational Quantum Eigensolver (VQE) and Quantum Imaginary Time Evolution (QITE)
-algorithms, optimized for AQT's 8-qubit ring topology hardware.
+algorithms, optimized for the 8-qubit ring topology of LBL's Advanced Quantum Testbed
+(AQT, https://aqt.lbl.gov/) -- a superconducting transmon platform.
+
+Scope note: the associated research proposal targets Dirac-equation solutions in
+periodic systems; this package currently implements the non-relativistic Fermi-Hubbard
+model only.
 
 Modules:
     hamiltonian: Hubbard model construction and fermionic transformations
@@ -16,7 +21,8 @@ Modules:
 
 Author: William P. Comaskey
 Institution: University of Nevada, Las Vegas
-Project: AQT User Research Proposal - Quantum-Enhanced Circuit Optimization
+Project: AQT User Research Proposal - "Quantum-Enhanced Circuit Optimization for
+         Dirac Equation Solutions in Periodic Systems" (November 2024)
 """
 
 __version__ = "0.1.0"

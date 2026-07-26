@@ -480,7 +480,7 @@ def plot_optimizer_comparison(
                    else r.final_energy for r in results[name]]
         energy_data.append(energies)
     
-    bp = ax1.boxplot(energy_data, labels=opt_names, patch_artist=True)
+    bp = ax1.boxplot(energy_data, tick_labels=opt_names, patch_artist=True)
     
     colors = plt.cm.Set2(np.linspace(0, 1, len(opt_names)))
     for patch, color in zip(bp['boxes'], colors):
@@ -501,7 +501,7 @@ def plot_optimizer_comparison(
         times = [r.total_time for r in results[name]]
         time_data.append(times)
     
-    bp2 = ax2.boxplot(time_data, labels=opt_names, patch_artist=True)
+    bp2 = ax2.boxplot(time_data, tick_labels=opt_names, patch_artist=True)
     
     for patch, color in zip(bp2['boxes'], colors):
         patch.set_facecolor(color)
@@ -670,7 +670,7 @@ def create_summary_dashboard(
     else:
         data = [[vqe_result.optimal_energy], [qite_result.final_energy]]
     
-    bp = ax5.boxplot(data, labels=['VQE', 'QITE'], patch_artist=True)
+    bp = ax5.boxplot(data, tick_labels=['VQE', 'QITE'], patch_artist=True)
     bp['boxes'][0].set_facecolor(COLORS['vqe'])
     bp['boxes'][1].set_facecolor(COLORS['qite'])
     ax5.axhline(y=exact_energy, color=COLORS['exact'], linestyle='--')

@@ -67,10 +67,10 @@
 ## Hubbard Model and Hydrogen Lattices
 
 10. **Lin & Hirsch (1987)**
-    "Two-dimensional Hubbard model - Numerical simulation study"
-    *Physical Review B* 35, 3359
-    - 2D Hubbard model reference
-    - Phase diagram and ground state properties
+    "Quantum lattice-gas model for hydrogen-bonded materials"
+    *Physical Review B* 35, 3359-3370
+    - Lattice model for hydrogen-bonded systems
+    - Cited as ref. 8 of the AQT proposal (`Proposal/QC_Proposal-2024.bib`)
 
 11. **Motta et al. (2020)**
     "Ground-State Properties of the Hydrogen Chain: Dimerization, Insulator-to-Metal Transition, and Magnetic Phases"
@@ -105,26 +105,39 @@
 
 ## Hardware and Architecture
 
-16. **AQT Technical Reports**
-    Alpine Quantum Technologies documentation
+16. **Advanced Quantum Testbed (AQT)**
+    "About AQT", Lawrence Berkeley National Laboratory
+    https://aqt.lbl.gov/
     - Ring topology specifications
     - Gate fidelities and coherence times
+    - Note: LBL's Advanced Quantum Testbed (superconducting transmons), *not*
+      Alpine Quantum Technologies (a separate trapped-ion company)
 
-17. **Bruzewicz et al. (2019)**
-    "Trapped-ion quantum computing: Progress and challenges"
-    *Applied Physics Reviews* 6, 021314
-    - Trapped-ion quantum computing overview
+17. **Kjaergaard et al. (2020)**
+    "Superconducting Qubits: Current State of Play"
+    *Annual Review of Condensed Matter Physics* 11, 369-395
+    - Superconducting qubit overview
     - Hardware considerations
+
+18. **Barends et al. (2014)**
+    "Superconducting quantum circuits at the surface code threshold for fault tolerance"
+    *Nature* 508, 500-503
+    - Gate fidelities on transmon hardware
+
+19. **McKay et al. (2016)**
+    "Efficient Z gates for quantum computing"
+    *Physical Review Applied* 6, 064007
+    - Virtual Z gates; basis gate set assumed in this repository
 
 ## Ansatz Design
 
-18. **Barkoutsos et al. (2018)**
+20. **Barkoutsos et al. (2018)**
     "Quantum algorithms for electronic structure calculations: Particle-hole Hamiltonian and optimized wave-function expansions"
     *Physical Review A* 98, 022322
     - Hamiltonian Variational Ansatz (HVA)
     - Particle-hole transformations
 
-19. **Wecker et al. (2015)**
+21. **Wecker et al. (2015)**
     "Progress towards practical quantum algorithms"
     *Physical Review A* 92, 042303
     - Hardware-efficient ansatz design
@@ -132,17 +145,11 @@
 
 ## Software and Tools
 
-20. **Qiskit Development Team**
+22. **Qiskit Development Team**
     "Qiskit: An Open-source Framework for Quantum Computing"
     https://qiskit.org/
     - Qiskit documentation
     - V2 primitives API
-
-21. **Wannier90 Developers**
-    "Wannier90 as a community code"
-    *Journal of Physics: Condensed Matter* 32, 165902 (2020)
-    - Wannier function calculations
-    - Interface with DFT codes
 
 ## Additional Resources
 
@@ -163,6 +170,10 @@
 When citing this work, please use:
 
 ```
-W. P. Comaskey, "Quantum Simulation of Hydrogen Lattices using VQE and QITE",
-AQT User Research Proposal, University of Nevada Las Vegas, 2024.
+W. P. Comaskey, "Quantum-Enhanced Circuit Optimization for Dirac Equation Solutions
+in Periodic Systems: A Collaborative Approach with AQT", AQT User Research Proposal,
+University of Nevada Las Vegas, November 2024.
 ```
+
+Note that the proposal above describes Dirac-equation solutions; this repository
+currently implements the non-relativistic Fermi-Hubbard model only. Cite accordingly.

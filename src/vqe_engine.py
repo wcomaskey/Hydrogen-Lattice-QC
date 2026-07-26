@@ -188,6 +188,7 @@ class VQEEngine:
         self._iteration = 0
         self._convergence_history: List[float] = []
         self._parameter_history: List[np.ndarray] = []
+        self._eval_history: List[Tuple[np.ndarray, float]] = []
         self._n_function_evals = 0
         self._callback: Optional[Callable] = None
     
@@ -223,7 +224,15 @@ class VQEEngine:
         # Handle various return types: scalar, 0-d array, or 1-d array
         energy = result[0].data.evs
         energy = float(np.asarray(energy).flat[0])
-        
+
+        # Record every evaluation. Optimizer callbacks are not a reliable
+        # source of history: scipy's L-BFGS-B/SLSQP paths below pass no
+        # callback at all, and since scipy 1.18 COBYLA (PRIMA) spends its
+        # first n+2 evaluations building the initial simplex without
+        # invoking the callback once. This trace is the fallback used by
+        # run() whenever the callback produced nothing.
+        self._eval_history.append((np.asarray(parameters).copy(), energy))
+
         return energy
     
     def _optimization_callback(
@@ -249,10 +258,23 @@ class VQEEngine:
             if self._callback is not None:
                 self._callback(self._iteration, energy, parameters)
     
+    def _lookup_energy(self, parameters: np.ndarray) -> Optional[float]:
+        """Find the energy already computed for these parameters, if any.
+
+        scipy hands the callback a point it has just evaluated, so scanning
+        back through the evaluation trace avoids paying for a second
+        circuit evaluation at every iteration.
+        """
+        target = np.asarray(parameters)
+        for params, energy in reversed(self._eval_history):
+            if params.shape == target.shape and np.allclose(params, target):
+                return energy
+        return None
+
     def _get_scipy_callback(self) -> Callable:
         """Get callback function compatible with scipy.optimize."""
         def callback(xk):
-            energy = self._evaluate_energy(xk)
+            energy = self._lookup_energy(xk)
             self._optimization_callback(xk, energy)
         return callback
     
@@ -274,6 +296,7 @@ class VQEEngine:
         self._iteration = 0
         self._convergence_history = []
         self._parameter_history = []
+        self._eval_history = []
         self._n_function_evals = 0
         self._callback = callback
         
@@ -361,7 +384,19 @@ class VQEEngine:
             )
         
         total_time = time.time() - start_time
-        
+
+        # Fall back to the per-evaluation trace when the optimizer never
+        # invoked the callback (L-BFGS-B/SLSQP pass none; COBYLA may exhaust
+        # its budget on the initial simplex). Without this the caller gets an
+        # empty convergence curve even though the run succeeded.
+        if not self._convergence_history and self._eval_history:
+            stride = max(1, self.config.callback_frequency)
+            for i, (params, energy) in enumerate(self._eval_history):
+                if i % stride == 0:
+                    self._convergence_history.append(energy)
+                    self._parameter_history.append(params.copy())
+            self._iteration = self._iteration or len(self._convergence_history)
+
         # Create result object
         optimal_params = result.x if hasattr(result, 'x') else result['x']
         optimal_energy = result.fun if hasattr(result, 'fun') else result['fun']

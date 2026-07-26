@@ -455,10 +455,10 @@ class SymmetryVerifier:
         for instruction in circuit.data:
             new_circuit.append(
                 instruction.operation,
-                [qr_sys[q.index] for q in instruction.qubits],
+                [qr_sys[circuit.find_bit(q).index] for q in instruction.qubits],
                 []
             )
-        
+
         # Add parity measurement: CNOT from each system qubit to ancilla
         for i in range(n_sys):
             new_circuit.cx(qr_sys[i], qr_anc[0])
@@ -488,13 +488,12 @@ class SymmetryVerifier:
         
         # Copy original circuit
         for instruction in circuit.data:
-            if hasattr(instruction.qubits[0], 'index'):
-                new_circuit.append(
-                    instruction.operation,
-                    [qr_sys[q.index] for q in instruction.qubits],
-                    []
-                )
-        
+            new_circuit.append(
+                instruction.operation,
+                [qr_sys[circuit.find_bit(q).index] for q in instruction.qubits],
+                []
+            )
+
         # Simplified particle counting (parity-based)
         # Full implementation would use quantum counting
         for i in range(min(n_sys, n_anc)):
@@ -518,10 +517,10 @@ class SymmetryVerifier:
         for instruction in circuit.data:
             new_circuit.append(
                 instruction.operation,
-                [qr_sys[q.index] for q in instruction.qubits],
+                [qr_sys[circuit.find_bit(q).index] for q in instruction.qubits],
                 []
             )
-        
+
         # Translation check: compare adjacent qubits
         # T|ψ⟩ = |ψ⟩ implies certain correlation patterns
         for i in range(n_sys):

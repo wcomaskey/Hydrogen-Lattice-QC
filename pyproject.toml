@@ -9,7 +9,7 @@ description = "Quantum simulation of 2D hydrogen lattices using VQE and QITE on 
 readme = "README.md"
 license = {text = "MIT"}
 authors = [
-    {name = "William P. Comaskey", email = "coMDsk@unlv.nevada.edu"}
+    {name = "William P. Comaskey", email = "williamcomaskey@gmail.com"}
 ]
 keywords = [
     "quantum computing",
@@ -36,7 +36,7 @@ dependencies = [
     "qiskit-algorithms>=0.3.0",
     "numpy>=1.24.0",
     "scipy>=1.10.0",
-    "matplotlib>=3.7.0",
+    "matplotlib>=3.9.0",
 ]
 
 [project.optional-dependencies]
@@ -60,10 +60,10 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/wcomaskey/hydrogen-lattice-vqe"
-Documentation = "https://github.com/wcomaskey/hydrogen-lattice-vqe#readme"
-Repository = "https://github.com/wcomaskey/hydrogen-lattice-vqe.git"
-Issues = "https://github.com/wcomaskey/hydrogen-lattice-vqe/issues"
+Homepage = "https://github.com/wcomaskey/Hydrogen-Lattice-QC"
+Documentation = "https://github.com/wcomaskey/Hydrogen-Lattice-QC#readme"
+Repository = "https://github.com/wcomaskey/Hydrogen-Lattice-QC.git"
+Issues = "https://github.com/wcomaskey/Hydrogen-Lattice-QC/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]

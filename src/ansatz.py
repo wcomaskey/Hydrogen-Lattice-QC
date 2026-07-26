@@ -32,24 +32,28 @@ from qiskit.transpiler import CouplingMap
 
 @dataclass
 class AQTHardwareConfig:
-    """Configuration for AQT's 8-qubit ring topology.
-    
-    Hardware specifications:
+    """Configuration for the Advanced Quantum Testbed (AQT) 8-qubit ring topology.
+
+    AQT is LBL's Advanced Quantum Testbed (https://aqt.lbl.gov/), a superconducting
+    transmon platform -- not Alpine Quantum Technologies, a separate trapped-ion company.
+
+    Hardware specifications (source: Proposal/ErrorMitigation.md):
         - 8 transmon qubits in ring topology
         - T1, T2 ~ 100 μs
-        - CZ gate fidelity: 99.0-99.5%
+        - Resonance frequency: 5.2-5.8 GHz
+        - CZ gate fidelity: 99.0-99.5% (default below uses the optimistic end)
         - SX gate fidelity: 99.95% (isolated)
         - CZ gate time: ~200 ns
-        - SX gate time: ~30-50 ns
+        - SX (X90) gate time: ~20 ns
     """
-    
+
     n_qubits: int = 8
     t1: float = 100e-6  # seconds
     t2: float = 100e-6  # seconds
     cz_fidelity: float = 0.995
     sx_fidelity: float = 0.9995
     cz_time: float = 200e-9  # seconds
-    sx_time: float = 40e-9  # seconds
+    sx_time: float = 20e-9  # seconds
     
     @property
     def coupling_map(self) -> CouplingMap:
