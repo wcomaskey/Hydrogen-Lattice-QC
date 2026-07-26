@@ -30,7 +30,7 @@ This project implements quantum algorithms for simulating the Fermi-Hubbard mode
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/hydrogen_lattice_vqe.git
+git clone https://github.com/wcomaskey/hydrogen_lattice_vqe.git
 cd hydrogen_lattice_vqe
 
 # Create virtual environment (recommended)
