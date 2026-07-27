@@ -28,13 +28,85 @@ from qiskit.quantum_info import SparsePauliOp
 
 @dataclass
 class LatticeGeometry:
-    """Defines the geometry of the 2D lattice."""
-    
+    """Defines the geometry of a lattice.
+
+    By default this is a rectangular n_sites_x by n_sites_y grid with
+    nearest-neighbour bonds. Passing an explicit ``bonds`` list overrides that
+    entirely, which is how non-square topologies (honeycomb, chain, ladder) are
+    represented -- see :func:`create_chain_geometry` and
+    :func:`create_honeycomb_geometry`.
+
+    Attributes:
+        bonds: Explicit bond list. When given, it defines the topology and the
+            grid parameters are ignored for connectivity purposes.
+        sublattice: Per-site 0/1 label for bipartite lattices. Used by the
+            staggered mass term. Defaults to the (x + y) parity of the grid.
+    """
+
     n_sites_x: int
     n_sites_y: int
     periodic_x: bool = True
     periodic_y: bool = True
-    
+    bonds: Optional[List[Tuple[int, int]]] = None
+    sublattice: Optional[List[int]] = None
+
+    @classmethod
+    def from_bonds(
+        cls,
+        n_sites: int,
+        bonds: List[Tuple[int, int]],
+        sublattice: Optional[List[int]] = None
+    ) -> 'LatticeGeometry':
+        """Build a geometry from an explicit bond list.
+
+        Args:
+            n_sites: Number of lattice sites
+            bonds: Pairs of connected site indices
+            sublattice: Optional per-site 0/1 label
+
+        Returns:
+            LatticeGeometry with the given topology
+        """
+        normalised = sorted({tuple(sorted(b)) for b in bonds})
+        for i, j in normalised:
+            if not (0 <= i < n_sites and 0 <= j < n_sites):
+                raise ValueError(
+                    f"bond ({i}, {j}) refers to a site outside 0..{n_sites - 1}"
+                )
+            if i == j:
+                raise ValueError(f"self-bond ({i}, {j}) is not allowed")
+        if sublattice is not None and len(sublattice) != n_sites:
+            raise ValueError(
+                f"sublattice has {len(sublattice)} labels for {n_sites} sites"
+            )
+        return cls(
+            n_sites_x=n_sites,
+            n_sites_y=1,
+            periodic_x=False,
+            periodic_y=False,
+            bonds=list(normalised),
+            sublattice=list(sublattice) if sublattice is not None else None,
+        )
+
+    def sublattice_of(self, site: int) -> int:
+        """Sublattice label (0 or 1) for a site.
+
+        Falls back to the grid's (x + y) parity, which is the correct bipartite
+        labelling for a rectangular lattice.
+        """
+        if self.sublattice is not None:
+            return self.sublattice[site]
+        x, y = self.site_coords(site)
+        return (x + y) % 2
+
+    def is_bipartite(self) -> bool:
+        """True if every bond connects opposite sublattices."""
+        return all(
+            self.sublattice_of(i) != self.sublattice_of(j)
+            for i, j in self.get_all_bonds()
+        )
+
+
     @property
     def n_sites(self) -> int:
         """Total number of lattice sites."""
@@ -55,9 +127,16 @@ class LatticeGeometry:
     
     def get_neighbors(self, site: int) -> List[int]:
         """Get neighboring sites respecting boundary conditions."""
+        if self.bonds is not None:
+            return sorted(
+                j if i == site else i
+                for i, j in self.bonds
+                if site in (i, j)
+            )
+
         x, y = self.site_coords(site)
         neighbors = []
-        
+
         # Right neighbor
         if x < self.n_sites_x - 1:
             neighbors.append(self.site_index(x + 1, y))
@@ -74,6 +153,9 @@ class LatticeGeometry:
     
     def get_all_bonds(self) -> List[Tuple[int, int]]:
         """Get all unique bonds (pairs of neighboring sites)."""
+        if self.bonds is not None:
+            return list(self.bonds)
+
         bonds = []
         for site in range(self.n_sites):
             for neighbor in self.get_neighbors(site):
@@ -82,7 +164,9 @@ class LatticeGeometry:
                 elif neighbor < site and (self.periodic_x or self.periodic_y):
                     # Handle periodic boundary wrapping
                     bonds.append((site, neighbor))
-        return list(set(tuple(sorted(b)) for b in bonds))
+        # Sorted for determinism: bond order fixes the order of Hamiltonian
+        # terms, and this matches the ordering used by from_bonds().
+        return sorted({tuple(sorted(b)) for b in bonds})
 
 
 @dataclass
@@ -100,7 +184,12 @@ class HubbardParameters:
     t: float = 1.0  # Hopping integral (energy unit)
     U: float = 4.0  # On-site Coulomb repulsion
     mu: float = 0.0  # Chemical potential (for doping)
-    
+    staggered_mass: float = 0.0  # Alternating on-site energy: +m on sublattice
+    #                              A, -m on B. Opens a gap at the Dirac point on
+    #                              a honeycomb lattice; the lattice-fermion mass
+    #                              term in a staggered (Kogut-Susskind) setting.
+
+
     @property
     def U_over_t(self) -> float:
         """Dimensionless correlation strength."""
@@ -291,10 +380,23 @@ class HubbardHamiltonian:
             pauli_zz[orb_down] = 'Z'
             terms.append((''.join(pauli_zz), U / 4))
         
+        # Staggered mass: m * sum_i (-1)^{sublattice(i)} n_i, summed over spin.
+        # With n = (I - Z)/2 this is a constant plus a -m*(-1)^s/2 weight on each Z.
+        m = self.params.staggered_mass
+        if m:
+            for site in range(n_sites):
+                sign = 1.0 if self.geometry.sublattice_of(site) == 0 else -1.0
+                for spin in (0, 1):
+                    orb = self._spin_orbital_index(site, spin)
+                    terms.append((identity, m * sign / 2))
+                    pauli_z = ['I'] * n_qubits
+                    pauli_z[orb] = 'Z'
+                    terms.append((''.join(pauli_z), -m * sign / 2))
+
         # Create SparsePauliOp and simplify
         op = SparsePauliOp.from_list(terms)
         return op.simplify()
-    
+
     def _bravyi_kitaev_transform(self) -> SparsePauliOp:
         """Apply Bravyi-Kitaev transformation.
         
@@ -504,6 +606,78 @@ def create_hubbard_hamiltonian(
     )
     params = HubbardParameters(t=t, U=U)
     return HubbardHamiltonian(geometry, params, spin_ordering)
+
+
+def create_chain_geometry(
+    n_sites: int,
+    periodic: bool = False
+) -> LatticeGeometry:
+    """1D chain, optionally closed into a ring.
+
+    Args:
+        n_sites: Number of sites
+        periodic: Close the chain into a ring
+
+    Returns:
+        LatticeGeometry for the chain
+    """
+    if n_sites < 2:
+        raise ValueError("a chain needs at least 2 sites")
+    bonds = [(i, i + 1) for i in range(n_sites - 1)]
+    if periodic and n_sites > 2:
+        bonds.append((n_sites - 1, 0))
+    # A chain is bipartite only if a periodic ring has an even number of sites.
+    sublattice = [i % 2 for i in range(n_sites)]
+    return LatticeGeometry.from_bonds(n_sites, bonds, sublattice)
+
+
+def create_honeycomb_geometry(
+    n_cells_x: int,
+    n_cells_y: int,
+    periodic: bool = True
+) -> LatticeGeometry:
+    """2D honeycomb lattice -- the geometry that hosts Dirac cones.
+
+    Two sites per unit cell (sublattices A and B). Site index for cell (i, j) is
+    ``2 * (j * n_cells_x + i) + s`` with s = 0 for A and 1 for B. Each A site
+    bonds to three B sites: the one in its own cell, and those in the cells at
+    (i-1, j) and (i, j-1). With periodic boundaries every site therefore has
+    coordination number 3 and the lattice has 3 * n_cells bonds.
+
+    Note: emergent Dirac cones are a property of the thermodynamic limit. A
+    small cluster reproduces the lattice topology, not a resolved band
+    structure -- do not claim Dirac physics from a handful of cells without
+    checking the k-point sampling.
+
+    Args:
+        n_cells_x: Unit cells along x
+        n_cells_y: Unit cells along y
+        periodic: Periodic boundary conditions in both directions
+
+    Returns:
+        LatticeGeometry for the honeycomb lattice
+    """
+    if n_cells_x < 1 or n_cells_y < 1:
+        raise ValueError("need at least one unit cell in each direction")
+
+    n_cells = n_cells_x * n_cells_y
+    n_sites = 2 * n_cells
+
+    def idx(i: int, j: int, s: int) -> int:
+        return 2 * ((j % n_cells_y) * n_cells_x + (i % n_cells_x)) + s
+
+    bonds = []
+    for j in range(n_cells_y):
+        for i in range(n_cells_x):
+            a = idx(i, j, 0)
+            bonds.append((a, idx(i, j, 1)))          # intra-cell A-B
+            if periodic or i > 0:
+                bonds.append((a, idx(i - 1, j, 1)))  # neighbour cell along -x
+            if periodic or j > 0:
+                bonds.append((a, idx(i, j - 1, 1)))  # neighbour cell along -y
+
+    sublattice = [s for _ in range(n_cells) for s in (0, 1)]
+    return LatticeGeometry.from_bonds(n_sites, bonds, sublattice)
 
 
 def jordan_wigner_transform(hamiltonian: HubbardHamiltonian) -> SparsePauliOp:

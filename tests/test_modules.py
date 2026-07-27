@@ -16,6 +16,8 @@ from src.hamiltonian import (
     HubbardParameters,
     HubbardHamiltonian,
     create_hubbard_hamiltonian,
+    create_chain_geometry,
+    create_honeycomb_geometry,
     jordan_wigner_transform,
     bravyi_kitaev_transform,
 )
@@ -151,6 +153,111 @@ class TestHubbardHamiltonian:
         assert info['n_sites'] == 8
         assert info['n_qubits'] == 16
         assert info['U/t'] == 4.0
+
+
+def _tight_binding_spectrum(geom, m=0.0, t=1.0):
+    """Single-particle spectrum: -t on bonds, +/-m on the two sublattices."""
+    n = geom.n_sites
+    H = np.zeros((n, n))
+    for i, j in geom.get_all_bonds():
+        H[i, j] = H[j, i] = -t
+    for s in range(n):
+        H[s, s] = m * (1.0 if geom.sublattice_of(s) == 0 else -1.0)
+    return np.linalg.eigvalsh(H)
+
+
+class TestLatticeTopology:
+    """Tests for explicit bond lists and non-square geometries."""
+
+    def test_honeycomb_coordination_and_bond_count(self):
+        """Periodic honeycomb: every site has 3 neighbours, 3*n_cells bonds."""
+        for nx, ny in ((2, 2), (3, 2), (3, 3)):
+            g = create_honeycomb_geometry(nx, ny, periodic=True)
+            assert g.n_sites == 2 * nx * ny
+            assert len(g.get_all_bonds()) == 3 * nx * ny
+            for site in range(g.n_sites):
+                assert len(g.get_neighbors(site)) == 3
+            assert g.is_bipartite()
+
+    def test_chain_topology(self):
+        """Open chain has two endpoints; a ring is uniformly degree 2."""
+        g_open = create_chain_geometry(4, periodic=False)
+        assert len(g_open.get_all_bonds()) == 3
+        assert sorted(len(g_open.get_neighbors(s)) for s in range(4)) == [1, 1, 2, 2]
+
+        g_ring = create_chain_geometry(4, periodic=True)
+        assert len(g_ring.get_all_bonds()) == 4
+        assert all(len(g_ring.get_neighbors(s)) == 2 for s in range(4))
+        assert g_ring.is_bipartite()
+
+    def test_square_grid_path_unchanged(self):
+        """Without an explicit bond list the original grid behaviour holds."""
+        g = LatticeGeometry(2, 2, periodic_x=False, periodic_y=False)
+        assert g.get_all_bonds() == [(0, 1), (0, 2), (1, 3), (2, 3)]
+        assert g.is_bipartite()
+
+    def test_from_bonds_rejects_bad_input(self):
+        with pytest.raises(ValueError):
+            LatticeGeometry.from_bonds(3, [(0, 5)])       # site out of range
+        with pytest.raises(ValueError):
+            LatticeGeometry.from_bonds(3, [(1, 1)])       # self-bond
+        with pytest.raises(ValueError):
+            LatticeGeometry.from_bonds(3, [(0, 1)], sublattice=[0, 1])  # wrong length
+
+    def test_honeycomb_is_gapless_at_half_filling(self):
+        """A honeycomb lattice hosts Dirac points: no gap at m = 0."""
+        for nx, ny in ((3, 3), (6, 6)):
+            g = create_honeycomb_geometry(nx, ny, periodic=True)
+            ev = _tight_binding_spectrum(g, m=0.0)
+            gap = ev[len(ev) // 2] - ev[len(ev) // 2 - 1]
+            assert gap == pytest.approx(0.0, abs=1e-10)
+
+    def test_staggered_mass_opens_gap_of_2m(self):
+        """The staggered mass gaps the Dirac point by exactly 2m."""
+        for nx, ny in ((3, 3), (6, 6)):
+            g = create_honeycomb_geometry(nx, ny, periodic=True)
+            for m in (0.25, 0.5):
+                ev = _tight_binding_spectrum(g, m=m)
+                gap = ev[len(ev) // 2] - ev[len(ev) // 2 - 1]
+                assert gap == pytest.approx(2 * m, abs=1e-10)
+
+
+class TestStaggeredMass:
+    """Tests for the many-body staggered mass term."""
+
+    @staticmethod
+    def _spectrum(m):
+        g = create_chain_geometry(4, periodic=True)
+        H = HubbardHamiltonian(
+            geometry=g,
+            params=HubbardParameters(t=1.0, U=2.0, staggered_mass=m),
+        )
+        op = H.to_qubit_operator('jordan_wigner')
+        M = op.to_matrix()
+        return np.sort(np.linalg.eigvalsh(M)), M
+
+    def test_zero_mass_reduces_to_hubbard(self):
+        s_m0, _ = self._spectrum(0.0)
+        g = create_chain_geometry(4, periodic=True)
+        plain = HubbardHamiltonian(geometry=g, params=HubbardParameters(t=1.0, U=2.0))
+        s_plain = np.sort(np.linalg.eigvalsh(
+            plain.to_qubit_operator('jordan_wigner').to_matrix()))
+        assert_allclose(s_m0, s_plain, atol=1e-12)
+
+    def test_hermitian(self):
+        _, M = self._spectrum(0.7)
+        assert_allclose(M, M.conj().T, atol=1e-10)
+
+    def test_sign_flip_is_sublattice_relabelling(self):
+        """m -> -m swaps A and B, so the spectrum is unchanged."""
+        s_pos, _ = self._spectrum(0.7)
+        s_neg, _ = self._spectrum(-0.7)
+        assert_allclose(s_pos, s_neg, atol=1e-10)
+
+    def test_mass_has_an_effect(self):
+        s_0, _ = self._spectrum(0.0)
+        s_m, _ = self._spectrum(0.7)
+        assert np.abs(s_m - s_0).max() > 0.1
 
 
 class TestGaugeField:
