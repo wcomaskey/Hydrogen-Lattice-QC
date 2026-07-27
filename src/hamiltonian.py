@@ -129,11 +129,27 @@ class HubbardHamiltonian:
     geometry: LatticeGeometry
     params: HubbardParameters = field(default_factory=HubbardParameters)
     spin_ordering: Literal['blocked', 'interleaved'] = 'blocked'
-    
+    gauge_field: Optional[Dict[Tuple[int, int], float]] = None
+
     def __post_init__(self):
-        self._hopping_terms: List[Tuple[int, int, float]] = []
+        # Complex, to carry a Peierls phase. Real hopping is the b = 0 case.
+        self._hopping_terms: List[Tuple[int, int, complex]] = []
         self._interaction_terms: List[Tuple[int, float]] = []
         self._build_terms()
+
+    def _peierls_phase(self, site_i: int, site_j: int) -> float:
+        """Gauge-field phase A_ij on the bond (i, j), in radians.
+
+        Antisymmetric by construction: A_ji = -A_ij, which is what makes the
+        resulting Hamiltonian Hermitian.
+        """
+        if not self.gauge_field:
+            return 0.0
+        if (site_i, site_j) in self.gauge_field:
+            return float(self.gauge_field[(site_i, site_j)])
+        if (site_j, site_i) in self.gauge_field:
+            return -float(self.gauge_field[(site_j, site_i)])
+        return 0.0
     
     def _spin_orbital_index(self, site: int, spin: int) -> int:
         """Convert (site, spin) to spin-orbital index.
@@ -158,14 +174,17 @@ class HubbardHamiltonian:
         n_sites = self.geometry.n_sites
         t, U, mu = self.params.t, self.params.U, self.params.mu
         
-        # Hopping terms: -t * (c†_iσ c_jσ + h.c.)
+        # Hopping terms: -t e^{i A_ij} c†_iσ c_jσ + h.c.
+        # With no gauge field the phase is zero and this is the usual real -t.
         bonds = self.geometry.get_all_bonds()
         for site_i, site_j in bonds:
+            phase = self._peierls_phase(site_i, site_j)
+            amplitude = -t * np.exp(1j * phase) if phase else complex(-t)
             for spin in [0, 1]:  # 0 = up, 1 = down
                 orb_i = self._spin_orbital_index(site_i, spin)
                 orb_j = self._spin_orbital_index(site_j, spin)
-                # Store as (from_orbital, to_orbital, coefficient)
-                self._hopping_terms.append((orb_i, orb_j, -t))
+                # Store as (from_orbital, to_orbital, complex amplitude)
+                self._hopping_terms.append((orb_i, orb_j, amplitude))
         
         # On-site interaction: U * n_i↑ * n_i↓
         for site in range(n_sites):
@@ -211,26 +230,37 @@ class HubbardHamiltonian:
         n_qubits = self.n_qubits
         terms = []
         
-        # Hopping terms: c†_i c_j + c†_j c_i = (1/2)(X_i X_j + Y_i Y_j) * Z_string
+        # Hopping terms. For a general COMPLEX amplitude t (Peierls phase from a
+        # gauge field, t_ij -> t_ij e^{i A_ij}), the Hermitian pair is
+        #     t c†_i c_j + t* c†_j c_i
+        # and Jordan-Wigner gives, with a = Re(t), b = Im(t) and i < j:
+        #     (a/2)(X_i X_j + Y_i Y_j) + (b/2)(Y_i X_j - X_i Y_j)
+        # all dressed with the Z string between i and j. Real hopping has b = 0
+        # and the second pair vanishes, recovering the original (XX + YY)/2.
         for orb_i, orb_j, coeff in self._hopping_terms:
+            t_ij = complex(coeff)
             if orb_i > orb_j:
+                # Relabelling i <-> j conjugates the amplitude.
                 orb_i, orb_j = orb_j, orb_i
-            
-            # XX term with Z string between i and j
-            pauli_xx = ['I'] * n_qubits
-            pauli_xx[orb_i] = 'X'
-            pauli_xx[orb_j] = 'X'
-            for k in range(orb_i + 1, orb_j):
-                pauli_xx[k] = 'Z'
-            terms.append((''.join(pauli_xx), coeff / 2))
-            
-            # YY term with Z string between i and j
-            pauli_yy = ['I'] * n_qubits
-            pauli_yy[orb_i] = 'Y'
-            pauli_yy[orb_j] = 'Y'
-            for k in range(orb_i + 1, orb_j):
-                pauli_yy[k] = 'Z'
-            terms.append((''.join(pauli_yy), coeff / 2))
+                t_ij = t_ij.conjugate()
+
+            a, b = t_ij.real, t_ij.imag
+            z_string = range(orb_i + 1, orb_j)
+
+            for p_i, p_j, weight in (
+                ('X', 'X', a / 2),
+                ('Y', 'Y', a / 2),
+                ('Y', 'X', b / 2),
+                ('X', 'Y', -b / 2),
+            ):
+                if abs(weight) < 1e-15:
+                    continue
+                pauli = ['I'] * n_qubits
+                pauli[orb_i] = p_i
+                pauli[orb_j] = p_j
+                for k in z_string:
+                    pauli[k] = 'Z'
+                terms.append((''.join(pauli), weight))
         
         # On-site interaction: U * n_↑ * n_↓ = U * (1/4)(I - Z_↑)(I - Z_↓)
         # = U/4 * (I - Z_↑ - Z_↓ + Z_↑Z_↓)

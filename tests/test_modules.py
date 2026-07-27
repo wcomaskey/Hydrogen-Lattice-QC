@@ -153,6 +153,82 @@ class TestHubbardHamiltonian:
         assert info['U/t'] == 4.0
 
 
+class TestGaugeField:
+    """Tests for complex (Peierls-phase) hopping amplitudes.
+
+    A gauge field enters as t_ij -> t_ij e^{i A_ij}, which under Jordan-Wigner
+    needs the (YX - XY) terms in addition to the usual (XX + YY).
+    """
+
+    @staticmethod
+    def _geometry():
+        # 2x2 open lattice: bonds (0,1), (0,2), (2,3), (1,3) form one plaquette.
+        return LatticeGeometry(2, 2, periodic_x=False, periodic_y=False)
+
+    def _spectrum(self, gauge_field):
+        H = HubbardHamiltonian(
+            geometry=self._geometry(),
+            params=HubbardParameters(t=1.0, U=2.0),
+            gauge_field=gauge_field,
+        )
+        op = H.to_qubit_operator('jordan_wigner')
+        return np.sort(np.linalg.eigvalsh(op.to_matrix())), op
+
+    def test_zero_field_matches_no_field(self):
+        """An explicit zero field must reproduce the real-hopping Hamiltonian."""
+        geom = self._geometry()
+        s_none, _ = self._spectrum(None)
+        s_zero, _ = self._spectrum({b: 0.0 for b in geom.get_all_bonds()})
+        assert_allclose(s_none, s_zero, atol=1e-12)
+
+    def test_hermitian_with_random_phases(self):
+        """Complex hopping must stay Hermitian."""
+        rng = np.random.default_rng(0)
+        bonds = self._geometry().get_all_bonds()
+        A = {b: float(rng.uniform(-np.pi, np.pi)) for b in bonds}
+        _, op = self._spectrum(A)
+        M = op.to_matrix()
+        assert_allclose(M, M.conj().T, atol=1e-10)
+
+    def test_gauge_invariance(self):
+        """A_ij -> A_ij + chi_j - chi_i must leave the spectrum unchanged.
+
+        This is the definitive check that the phase enters correctly: physics
+        depends only on the gauge-invariant flux, not on A itself.
+        """
+        rng = np.random.default_rng(1)
+        geom = self._geometry()
+        bonds = geom.get_all_bonds()
+        A = {b: float(rng.uniform(-np.pi, np.pi)) for b in bonds}
+        chi = rng.uniform(-np.pi, np.pi, geom.n_sites)
+        A_gauged = {(i, j): A[(i, j)] + chi[j] - chi[i] for (i, j) in bonds}
+
+        s_a, _ = self._spectrum(A)
+        s_b, _ = self._spectrum(A_gauged)
+        assert_allclose(s_a, s_b, atol=1e-10)
+
+    def test_pure_gauge_equals_zero_field(self):
+        """A configuration that is a pure gradient carries no flux."""
+        rng = np.random.default_rng(2)
+        geom = self._geometry()
+        chi = rng.uniform(-np.pi, np.pi, geom.n_sites)
+        pure = {(i, j): chi[j] - chi[i] for (i, j) in geom.get_all_bonds()}
+        s_zero, _ = self._spectrum(None)
+        s_pure, _ = self._spectrum(pure)
+        assert_allclose(s_zero, s_pure, atol=1e-10)
+
+    def test_flux_changes_spectrum_and_is_2pi_periodic(self):
+        """Real flux must have a physical effect, and repeat with period 2*pi."""
+        s_0, _ = self._spectrum({(0, 1): 0.0})
+        s_pi, _ = self._spectrum({(0, 1): np.pi})
+        s_2pi, _ = self._spectrum({(0, 1): 2 * np.pi})
+
+        # pi flux is maximally frustrating -- it must move the spectrum.
+        assert np.abs(s_pi - s_0).max() > 0.1
+        # Aharonov-Bohm periodicity.
+        assert_allclose(s_0, s_2pi, atol=1e-10)
+
+
 class TestAnsatz:
     """Tests for ansatz circuits."""
     
