@@ -24,12 +24,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Callable, Any, Literal
 import numpy as np
-from scipy.linalg import solve, lstsq, expm
+from scipy.linalg import solve, lstsq
+from scipy.sparse.linalg import expm_multiply
 from scipy.integrate import solve_ivp
 import time
 import warnings
 
 from qiskit import QuantumCircuit
+
+#: Cap for local method validation. Exact (state-vector) methods are for checking
+#: that an algorithm is correct, not for reaching scale -- 12 qubits keeps every
+#: local run fast and well clear of the memory cliff. Anything larger belongs on
+#: hardware or in a variational method.
+MAX_LOCAL_VALIDATION_QUBITS = 12
 from qiskit.quantum_info import SparsePauliOp, Statevector, Operator
 from qiskit.primitives import StatevectorEstimator
 from qiskit.circuit import Parameter, ParameterVector
@@ -209,8 +216,18 @@ class QITEEngine:
         
         return energy
     
+    def _get_h_matrix(self):
+        """Sparse Hamiltonian matrix, built once and cached.
+
+        Sparse rather than dense for the same reason as ExactQITE: a dense
+        2^n x 2^n complex array is 68 GB at 16 qubits.
+        """
+        if getattr(self, '_h_matrix_cache', None) is None:
+            self._h_matrix_cache = self.hamiltonian.to_matrix(sparse=True)
+        return self._h_matrix_cache
+
     def _compute_qgt_and_gradient(
-        self, 
+        self,
         params: np.ndarray
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Compute Quantum Geometric Tensor and energy gradient.
@@ -232,9 +249,12 @@ class QITEEngine:
         n = self.n_parameters
         eps = 1e-5  # Finite difference step
         
-        # Get current state and energy
+        # Get current state and energy. The Hamiltonian is built once and cached
+        # sparsely -- this runs inside the optimisation loop, and the previous
+        # code rebuilt a dense 2^n x 2^n matrix on every single gradient
+        # evaluation.
         psi = self._get_statevector(params)
-        H_matrix = self.hamiltonian.to_matrix()
+        H_matrix = self._get_h_matrix()
         energy = np.real(np.vdot(psi, H_matrix @ psi))
         
         # Compute parameter derivatives using finite differences
@@ -473,32 +493,60 @@ class QITEEngine:
 
 class ExactQITE:
     """Exact Quantum Imaginary Time Evolution (for small systems).
-    
+
     Directly applies e^{-τH} to the state vector without variational
     approximation. Only feasible for small qubit counts due to
     exponential scaling.
-    
+
     Useful for:
     - Validating VarQITE results
     - Understanding convergence behavior
-    - Systems with ≤ 12 qubits
+    - Systems with ≤ MAX_LOCAL_VALIDATION_QUBITS (12) qubits
+
+    Sizes above that limit are refused; pass ``allow_large=True`` to override
+    deliberately.
     """
-    
+
     def __init__(
         self,
         hamiltonian: SparsePauliOp,
-        config: Optional[QITEConfig] = None
+        config: Optional[QITEConfig] = None,
+        allow_large: bool = False
     ):
         """Initialize exact QITE.
-        
+
         Args:
             hamiltonian: Qubit Hamiltonian
             config: Evolution configuration
+            allow_large: Bypass the MAX_LOCAL_VALIDATION_QUBITS cap
+
+        Raises:
+            ValueError: If the system exceeds the local validation cap and
+                allow_large is False
         """
         self.hamiltonian = hamiltonian
         self.config = config or QITEConfig()
-        self.H_matrix = hamiltonian.to_matrix()
-        self.n_qubits = int(np.log2(self.H_matrix.shape[0]))
+        self.n_qubits = hamiltonian.num_qubits
+
+        # Check the size BEFORE allocating anything.
+        if self.n_qubits > MAX_LOCAL_VALIDATION_QUBITS and not allow_large:
+            dim = 2 ** self.n_qubits
+            raise ValueError(
+                f"ExactQITE requested on {self.n_qubits} qubits, above the local "
+                f"validation cap of {MAX_LOCAL_VALIDATION_QUBITS}. "
+                f"Hilbert space dimension {dim:,}; a dense operator at this size "
+                f"would be {dim * dim * 16 / 1e9:,.1f} GB. Methods are validated "
+                f"locally at <= {MAX_LOCAL_VALIDATION_QUBITS} qubits; use QITEEngine "
+                f"(variational) for larger systems, or pass allow_large=True to "
+                f"override deliberately."
+            )
+
+        # Sparse, never dense. A dense 2^n x 2^n complex matrix is 68 GB at 16
+        # qubits, and feeding one to scipy.linalg.expm segfaults the interpreter
+        # rather than raising -- it dies inside matrix_exponential_z with SIGSEGV,
+        # so there is no traceback to diagnose. evolve() uses expm_multiply, which
+        # only ever needs H applied to a vector.
+        self.H_matrix = hamiltonian.to_matrix(sparse=True)
     
     def evolve(
         self,
@@ -529,11 +577,11 @@ class ExactQITE:
         
         start_time = time.time()
         tau = 0.0
-        
-        # Evolution operator for one time step
-        # e^{-dt*H}
-        evolution_op = expm(-dt * self.H_matrix)
-        
+
+        # e^{-dt*H} is applied to the state directly via a Krylov method rather
+        # than being formed as a matrix. Building the operator once and reusing it
+        # is cheaper per step, but requires the dense exponential that crashes
+        # above ~12 qubits; this stays sparse at every size.
         while tau <= self.config.total_time:
             # Compute energy
             energy = np.real(np.vdot(state, self.H_matrix @ state))
@@ -544,7 +592,7 @@ class ExactQITE:
                 state_history.append(state.copy())
             
             # Apply imaginary time evolution
-            state = evolution_op @ state
+            state = expm_multiply(-dt * self.H_matrix, state)
             state = state / np.linalg.norm(state)  # Normalize
             
             tau += dt
