@@ -219,8 +219,20 @@ class HubbardHamiltonian:
     params: HubbardParameters = field(default_factory=HubbardParameters)
     spin_ordering: Literal['blocked', 'interleaved'] = 'blocked'
     gauge_field: Optional[Dict[Tuple[int, int], float]] = None
+    spinless: bool = False
+    #: One qubit per site instead of two. The Hubbard U needs two spin species on
+    #: a site, so it is dropped (and must be zero). This is the Dirac/gauge sector:
+    #: on a honeycomb lattice the SUBLATTICE pseudospin is the Dirac spinor, so no
+    #: Dirac physics is lost -- it is the staggered-fermion setting of lattice
+    #: gauge theory, and it doubles the lattice reachable at a given qubit count.
 
     def __post_init__(self):
+        if self.spinless and self.params.U:
+            raise ValueError(
+                f"spinless fermions cannot carry an on-site Hubbard U "
+                f"(got U={self.params.U}): double occupancy does not exist. "
+                f"Use U=0, or spinless=False."
+            )
         # Complex, to carry a Peierls phase. Real hopping is the b = 0 case.
         self._hopping_terms: List[Tuple[int, int, complex]] = []
         self._interaction_terms: List[Tuple[int, float]] = []
@@ -251,6 +263,8 @@ class HubbardHamiltonian:
             Spin-orbital index for use in fermionic operators
         """
         n_sites = self.geometry.n_sites
+        if self.spinless:
+            return site
         if self.spin_ordering == 'blocked':
             # All spin-up first, then all spin-down
             return spin * n_sites + site
@@ -269,7 +283,7 @@ class HubbardHamiltonian:
         for site_i, site_j in bonds:
             phase = self._peierls_phase(site_i, site_j)
             amplitude = -t * np.exp(1j * phase) if phase else complex(-t)
-            for spin in [0, 1]:  # 0 = up, 1 = down
+            for spin in self._spins:  # 0 = up, 1 = down (spinless: 0 only)
                 orb_i = self._spin_orbital_index(site_i, spin)
                 orb_j = self._spin_orbital_index(site_j, spin)
                 # Store as (from_orbital, to_orbital, complex amplitude)
@@ -287,7 +301,14 @@ class HubbardHamiltonian:
     @property
     def n_qubits(self) -> int:
         """Number of qubits required."""
+        if self.spinless:
+            return self.geometry.n_sites
         return self.geometry.n_qubits
+
+    @property
+    def _spins(self) -> Tuple[int, ...]:
+        """Spin channels to build over."""
+        return (0,) if self.spinless else (0, 1)
     
     def to_qubit_operator(
         self,
@@ -353,14 +374,16 @@ class HubbardHamiltonian:
         
         # On-site interaction: U * n_↑ * n_↓ = U * (1/4)(I - Z_↑)(I - Z_↓)
         # = U/4 * (I - Z_↑ - Z_↓ + Z_↑Z_↓)
-        U = self.params.U
+        # Spinless fermions have no double occupancy, so this term does not exist.
+        U = 0.0 if self.spinless else self.params.U
         n_sites = self.geometry.n_sites
-        
+
         # Constant term
         identity = 'I' * n_qubits
-        terms.append((identity, U * n_sites / 4))
-        
-        for site in range(n_sites):
+        if U:
+            terms.append((identity, U * n_sites / 4))
+
+        for site in range(n_sites) if U else ():
             orb_up = self._spin_orbital_index(site, 0)
             orb_down = self._spin_orbital_index(site, 1)
             
@@ -386,7 +409,7 @@ class HubbardHamiltonian:
         if m:
             for site in range(n_sites):
                 sign = 1.0 if self.geometry.sublattice_of(site) == 0 else -1.0
-                for spin in (0, 1):
+                for spin in self._spins:
                     orb = self._spin_orbital_index(site, spin)
                     terms.append((identity, m * sign / 2))
                     pauli_z = ['I'] * n_qubits
@@ -678,6 +701,68 @@ def create_honeycomb_geometry(
 
     sublattice = [s for _ in range(n_cells) for s in (0, 1)]
     return LatticeGeometry.from_bonds(n_sites, bonds, sublattice)
+
+
+def honeycomb_twist_field(
+    n_cells_x: int,
+    n_cells_y: int,
+    theta_x: float,
+    theta_y: float
+) -> Dict[Tuple[int, int], float]:
+    """Gauge field implementing twisted boundary conditions on a honeycomb lattice.
+
+    Twisted boundary conditions psi(r + L a) = e^{i theta} psi(r) are gauge-equivalent
+    to a uniform vector potential, and are implemented here by putting the whole
+    phase on the bonds that wrap around the periodic boundary.
+
+    They matter because a small cluster only samples momenta
+    k = (m/n_x) b1 + (n/n_y) b2, and the Dirac point K = (1/3)b1 - (1/3)b2 is in that
+    set only when 3 divides both n_x and n_y -- the smallest such honeycomb cluster is
+    3x3, i.e. 18 qubits spinless. A twist shifts the momentum grid, so an 8- or
+    12-qubit cluster can be made to sample K exactly. See :func:`dirac_point_twist`.
+
+    Args:
+        n_cells_x: Unit cells along x
+        n_cells_y: Unit cells along y
+        theta_x: Twist angle across the x boundary, radians
+        theta_y: Twist angle across the y boundary, radians
+
+    Returns:
+        Mapping from bond (as an ordered site pair) to Peierls phase
+    """
+    def idx(i: int, j: int, s: int) -> int:
+        return 2 * ((j % n_cells_y) * n_cells_x + (i % n_cells_x)) + s
+
+    field: Dict[Tuple[int, int], float] = {}
+    for j in range(n_cells_y):
+        for i in range(n_cells_x):
+            a = idx(i, j, 0)
+            if i == 0:                       # bond wraps across the x boundary
+                field[(a, idx(i - 1, j, 1))] = -theta_x
+            if j == 0:                       # bond wraps across the y boundary
+                field[(a, idx(i, j - 1, 1))] = -theta_y
+    return field
+
+
+def dirac_point_twist(n_cells_x: int, n_cells_y: int) -> Dict[Tuple[int, int], float]:
+    """Twist that makes a honeycomb cluster sample the Dirac point K exactly.
+
+    Solves (m + theta/2pi)/n = 1/3 for the smallest twist, giving
+    theta_x = 2*pi*n_x/3 and theta_y = -2*pi*n_y/3. For clusters that already
+    contain K (3 | n_x and 3 | n_y) this returns a multiple of 2*pi, i.e. no twist.
+
+    Args:
+        n_cells_x: Unit cells along x
+        n_cells_y: Unit cells along y
+
+    Returns:
+        Gauge field placing an allowed momentum on K
+    """
+    return honeycomb_twist_field(
+        n_cells_x, n_cells_y,
+        2 * np.pi * n_cells_x / 3.0,
+        -2 * np.pi * n_cells_y / 3.0,
+    )
 
 
 def jordan_wigner_transform(hamiltonian: HubbardHamiltonian) -> SparsePauliOp:
