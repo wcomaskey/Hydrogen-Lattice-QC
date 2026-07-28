@@ -707,7 +707,8 @@ def honeycomb_twist_field(
     n_cells_x: int,
     n_cells_y: int,
     theta_x: float,
-    theta_y: float
+    theta_y: float,
+    gauge: Literal['boundary', 'uniform'] = 'boundary'
 ) -> Dict[Tuple[int, int], float]:
     """Gauge field implementing twisted boundary conditions on a honeycomb lattice.
 
@@ -721,30 +722,68 @@ def honeycomb_twist_field(
     3x3, i.e. 18 qubits spinless. A twist shifts the momentum grid, so an 8- or
     12-qubit cluster can be made to sample K exactly. See :func:`dirac_point_twist`.
 
+    Two gauges are available, related by a gauge transformation and therefore
+    giving identical spectra and identical physical observables:
+
+    ``'boundary'``
+        The whole phase sits on the bonds that wrap the periodic boundary. Simple,
+        but the vector potential is spatially non-uniform, so ordinary lattice
+        translations no longer commute with H -- they become *magnetic*
+        translations, needing a compensating gauge transformation. Symmetry
+        averaging over the plain translation group is invalid in this gauge.
+
+    ``'uniform'``
+        The phase is spread evenly over every bond that steps in a given
+        direction (theta_x / n_cells_x per x-step). The loop integral, and hence
+        the flux, is unchanged, but A is now spatially uniform -- so ordinary
+        translations ARE symmetries and the 1-RDM can legitimately be projected
+        onto the translation-symmetric subspace.
+
     Args:
         n_cells_x: Unit cells along x
         n_cells_y: Unit cells along y
         theta_x: Twist angle across the x boundary, radians
         theta_y: Twist angle across the y boundary, radians
+        gauge: 'boundary' (default, back-compatible) or 'uniform'
 
     Returns:
         Mapping from bond (as an ordered site pair) to Peierls phase
+
+    Raises:
+        ValueError: If gauge is not one of the two supported choices
     """
+    if gauge not in ('boundary', 'uniform'):
+        raise ValueError(f"gauge must be 'boundary' or 'uniform', got {gauge!r}")
+
     def idx(i: int, j: int, s: int) -> int:
         return 2 * ((j % n_cells_y) * n_cells_x + (i % n_cells_x)) + s
 
     field: Dict[Tuple[int, int], float] = {}
-    for j in range(n_cells_y):
-        for i in range(n_cells_x):
-            a = idx(i, j, 0)
-            if i == 0:                       # bond wraps across the x boundary
-                field[(a, idx(i - 1, j, 1))] = -theta_x
-            if j == 0:                       # bond wraps across the y boundary
-                field[(a, idx(i, j - 1, 1))] = -theta_y
+    if gauge == 'boundary':
+        for j in range(n_cells_y):
+            for i in range(n_cells_x):
+                a = idx(i, j, 0)
+                if i == 0:                   # bond wraps across the x boundary
+                    field[(a, idx(i - 1, j, 1))] = -theta_x
+                if j == 0:                   # bond wraps across the y boundary
+                    field[(a, idx(i, j - 1, 1))] = -theta_y
+    else:
+        # Same loop integral, spread evenly: every -x step carries the same
+        # phase, so A is uniform and translations remain symmetries.
+        px, py = theta_x / n_cells_x, theta_y / n_cells_y
+        for j in range(n_cells_y):
+            for i in range(n_cells_x):
+                a = idx(i, j, 0)
+                field[(a, idx(i - 1, j, 1))] = -px
+                field[(a, idx(i, j - 1, 1))] = -py
     return field
 
 
-def dirac_point_twist(n_cells_x: int, n_cells_y: int) -> Dict[Tuple[int, int], float]:
+def dirac_point_twist(
+    n_cells_x: int,
+    n_cells_y: int,
+    gauge: Literal['boundary', 'uniform'] = 'boundary'
+) -> Dict[Tuple[int, int], float]:
     """Twist that makes a honeycomb cluster sample the Dirac point K exactly.
 
     Solves (m + theta/2pi)/n = 1/3 for the smallest twist, giving
@@ -754,6 +793,8 @@ def dirac_point_twist(n_cells_x: int, n_cells_y: int) -> Dict[Tuple[int, int], f
     Args:
         n_cells_x: Unit cells along x
         n_cells_y: Unit cells along y
+        gauge: 'boundary' (default) or 'uniform'. Use 'uniform' when translation
+            symmetry needs to be preserved, e.g. for symmetry-projected mitigation.
 
     Returns:
         Gauge field placing an allowed momentum on K
@@ -762,6 +803,7 @@ def dirac_point_twist(n_cells_x: int, n_cells_y: int) -> Dict[Tuple[int, int], f
         n_cells_x, n_cells_y,
         2 * np.pi * n_cells_x / 3.0,
         -2 * np.pi * n_cells_y / 3.0,
+        gauge=gauge,
     )
 
 

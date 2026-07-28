@@ -222,6 +222,89 @@ class TestLatticeTopology:
                 assert gap == pytest.approx(2 * m, abs=1e-10)
 
 
+class TestTwistGauge:
+    """The Dirac twist in the boundary and uniform gauges.
+
+    Both carry the same flux, so they must give identical physics. They differ in
+    whether the vector potential is spatially uniform, which decides whether
+    ordinary lattice translations remain symmetries -- and therefore whether
+    symmetry-projected error mitigation is valid.
+    """
+
+    @staticmethod
+    def _op(nx, ny, gauge):
+        from src.hamiltonian import dirac_point_twist
+        g = create_honeycomb_geometry(nx, ny, periodic=True)
+        return HubbardHamiltonian(
+            geometry=g, params=HubbardParameters(t=1.0, U=0.0), spinless=True,
+            gauge_field=dirac_point_twist(nx, ny, gauge=gauge),
+        ).to_qubit_operator('jordan_wigner')
+
+    def test_gauges_are_physically_equivalent(self):
+        """A gauge choice cannot change the spectrum."""
+        for nx, ny in ((2, 2), (2, 3)):
+            sb = np.sort(np.linalg.eigvalsh(self._op(nx, ny, 'boundary').to_matrix()))
+            su = np.sort(np.linalg.eigvalsh(self._op(nx, ny, 'uniform').to_matrix()))
+            assert_allclose(sb, su, atol=1e-10)
+
+    def test_uniform_gauge_still_reaches_the_dirac_point(self):
+        for nx, ny in ((2, 2), (2, 3)):
+            op = self._op(nx, ny, 'uniform')
+            n = op.num_qubits
+            idx = [b for b in range(2 ** n) if bin(b).count('1') == 1]
+            ev = np.linalg.eigvalsh(op.to_matrix()[np.ix_(idx, idx)]).real
+            assert np.abs(ev).min() < 1e-10
+
+    def test_only_the_uniform_gauge_is_translation_invariant(self):
+        """The boundary gauge breaks ordinary translations; the uniform one does not.
+
+        This is what makes symmetry-projected mitigation valid in one gauge and
+        invalid in the other.
+        """
+        from qiskit.quantum_info import Statevector, DensityMatrix, SparsePauliOp
+        from scipy.linalg import expm
+        from src.circuits import occupation_state
+        nx, ny = 2, 2
+        nq = 2 * nx * ny
+        geom = create_honeycomb_geometry(nx, ny, periodic=True)
+        occupied = [s for s in range(nq) if geom.sublattice_of(s) == 0]
+        psi0 = Statevector(occupation_state(nq, occupied))
+
+        def idxf(i, j, s):
+            return 2 * ((j % ny) * nx + (i % nx)) + s
+
+        perms = []
+        for di in range(nx):
+            for dj in range(ny):
+                P = np.zeros((nq, nq))
+                for j in range(ny):
+                    for i in range(nx):
+                        for s in (0, 1):
+                            P[idxf(i + di, j + dj, s), idxf(i, j, s)] = 1.0
+                perms.append(P)
+
+        def occupations(op):
+            psi = expm(-1j * 1.0 * op.to_matrix()) @ psi0.data
+            rho = DensityMatrix(psi)
+            D = np.zeros((nq, nq), dtype=complex)
+            for i in range(nq):
+                lbl = ['I'] * nq
+                lbl[i] = 'Z'
+                z = SparsePauliOp.from_list(
+                    [('I' * nq, 0.5), (''.join(lbl), -0.5)])
+                D[i, i] = np.real(rho.expectation_value(z))
+            return D
+
+        for gauge, invariant in (('uniform', True), ('boundary', False)):
+            D = occupations(self._op(nx, ny, gauge))
+            S = sum(P.T @ D @ P for P in perms) / len(perms)
+            dev = float(np.abs(np.diag(D) - np.diag(S)).max())
+            if invariant:
+                assert dev < 1e-10, f"uniform gauge should be invariant, got {dev}"
+            else:
+                assert dev > 1e-3, f"boundary gauge should break it, got {dev}"
+
+
 class TestStaggeredMass:
     """Tests for the many-body staggered mass term."""
 
