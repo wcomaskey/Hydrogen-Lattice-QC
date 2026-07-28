@@ -283,22 +283,39 @@ class TestTwistGauge:
                             P[idxf(i + di, j + dj, s), idxf(i, j, s)] = 1.0
                 perms.append(P)
 
-        def occupations(op):
+        def label(pairs):
+            lbl = ['I'] * nq
+            for k, p in pairs:
+                lbl[k] = p
+            return ''.join(lbl)
+
+        def full_rdm(op):
+            """The whole 1-RDM. The DIAGONAL alone is gauge-invariant, so it is
+            translation-symmetric in either gauge; the off-diagonal coherences
+            are what distinguish them."""
             psi = expm(-1j * 1.0 * op.to_matrix()) @ psi0.data
             rho = DensityMatrix(psi)
             D = np.zeros((nq, nq), dtype=complex)
             for i in range(nq):
-                lbl = ['I'] * nq
-                lbl[i] = 'Z'
-                z = SparsePauliOp.from_list(
-                    [('I' * nq, 0.5), (''.join(lbl), -0.5)])
-                D[i, i] = np.real(rho.expectation_value(z))
+                D[i, i] = np.real(rho.expectation_value(SparsePauliOp.from_list(
+                    [(label([]), 0.5), (label([(i, 'Z')]), -0.5)])))
+            for i in range(nq):
+                for j in range(i + 1, nq):
+                    zs = [(k, 'Z') for k in range(i + 1, j)]
+                    re = np.real(rho.expectation_value(SparsePauliOp.from_list([
+                        (label([(i, 'X'), (j, 'X')] + zs), 0.25),
+                        (label([(i, 'Y'), (j, 'Y')] + zs), 0.25)])))
+                    im = np.real(rho.expectation_value(SparsePauliOp.from_list([
+                        (label([(i, 'Y'), (j, 'X')] + zs), -0.25),
+                        (label([(i, 'X'), (j, 'Y')] + zs), 0.25)])))
+                    D[i, j] = re + 1j * im
+                    D[j, i] = re - 1j * im
             return D
 
         for gauge, invariant in (('uniform', True), ('boundary', False)):
-            D = occupations(self._op(nx, ny, gauge))
+            D = full_rdm(self._op(nx, ny, gauge))
             S = sum(P.T @ D @ P for P in perms) / len(perms)
-            dev = float(np.abs(np.diag(D) - np.diag(S)).max())
+            dev = float(np.abs(D - S).max())
             if invariant:
                 assert dev < 1e-10, f"uniform gauge should be invariant, got {dev}"
             else:
